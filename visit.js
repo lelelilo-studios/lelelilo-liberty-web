@@ -3,8 +3,18 @@ const ask = new URLSearchParams(location.search);
 const touch = matchMedia('(pointer: coarse)').matches || ask.has('phone');
 const kept = (() => { try { return ask.has('capture') ? null : JSON.parse(sessionStorage.getItem('stood') || 'null'); } catch { return null; } })();
 const afloat = !ask.has('at') && !kept;
-const FIRST = { outside: 10.2, surfaces: 2.6, plants: 1.6, ...(afloat ? {} : { ground: 7.6 }) };
-const LATER = ['harbour', 'rooms', 'statue', ...(touch ? [] : ['surfaces-fine'])];
+const PACKS = { outside: 7.9, surfaces: 2.4, plants: 1.9, shores: 1.3, ground: 9.5, 'surfaces-near': 0.6, harbour: 1.9, ...(touch ? {} : { 'surfaces-fine': 8.4 }), rooms: 5.6, statue: 7.3 };
+const ORDER = Object.keys(PACKS);
+const FERRY = ORDER.slice(0, 4), OPEN = ORDER.slice(0, 7);
+const SHOWS = {
+rooms: 'plaza museum mall forecourt front passage gallery lobby corridor crossing shaft-foot terreplein terrace third beams feet breast crown',
+statue: 'plaza museum mall front terrace feet knees breast shoulder crown arm',
+'surfaces-fine': 'landing passage lobby corridor crossing shaft-foot third colonnade beams balcony knees breast shoulder crown arm torch',
+};
+const shows = (place, p) => p in PACKS && SHOWS[p].split(' ').includes(place);
+const needs = place => [...OPEN, ...['rooms', 'statue'].filter(p => shows(place, p))];
+const FIRST = afloat ? [...FERRY, ...(innerWidth > innerHeight * 2.4 ? ['harbour'] : [])]
+: kept ? ORDER : [...needs(ask.get('at')), ...(shows(ask.get('at'), 'surfaces-fine') ? ['surfaces-fine'] : [])];
 async function fetched(url, onpart) {
 const res = await fetch(url);
 if (!res.ok) throw new Error(`${url.split('?')[0]} did not arrive (${res.status})`);
@@ -36,12 +46,19 @@ at += size;
 }
 return out;
 }
-export function first(build, onpart) {
-const got = {}, all = Object.values(FIRST).reduce((a, b) => a + b);
-return Promise.all(Object.entries(FIRST).map(([p, mb]) => fetched(`packs/${p}.pak?v=${build}`, n => {
-got[p] = Math.min(mb, n / 1e6);
-onpart(Object.values(got).reduce((a, b) => a + b) / all);
-})));
+const come = {}, listeners = new Set();
+const share = packs => packs.reduce((a, p) => a + Math.min(PACKS[p], come[p] || 0), 0) / packs.reduce((a, p) => a + PACKS[p], 0);
+async function pack(p, build) {
+const b = await fetched(`packs/${p}.pak?v=${build}`, n => { come[p] = n / 1e6; listeners.forEach(f => f()); });
+come[p] = PACKS[p];
+return b;
+}
+export async function first(build, onpart) {
+const tell = () => onpart(share(FIRST));
+listeners.add(tell);
+const got = await Promise.all(FIRST.map(async p => [p, await pack(p, build)]));
+listeners.delete(tell);
+return Object.fromEntries(got);
 }
 function sound(game, build) {
 let ctx = null, node = null, on = (() => { try { return localStorage.getItem('sound') !== 'off'; } catch { return true; } })();
@@ -95,16 +112,17 @@ const floors = game.floors().map(([id, name, x, y, w, h]) => ({ id, name, x, y, 
 window.__lelelilo_told = () => [...game.told()];
 const ears = sound(game, build);
 window.__lelelilo_sound = () => ears.playing;
-let pictures = afloat ? {} : drawings(first[3]);
-first.forEach(p => game.pack(p));
-let solid;
-const ground = new Promise(r => { solid = r; });
-if (!afloat) solid();
+let pictures = {};
+const given = {};
+const there = Object.fromEntries(ORDER.map(p => [p, new Promise(r => { given[p] = () => { given[p] = null; r(); }; })]));
+const give = (p, bytes) => { if (p === 'ground') pictures = drawings(bytes); game.pack(bytes); given[p](); };
+const ground = there.ground;
+for (const p of FIRST) give(p, first[p]);
 (async () => {
-for (const p of [...(afloat ? ['ground'] : []), ...LATER]) {
+for (const p of ORDER.filter(p => !FIRST.includes(p))) {
 for (let tries = 0; ; tries++) {
-try { const b = await fetched(`packs/${p}.pak?v=${build}`); game.pack(b); if (p === 'ground') { pictures = drawings(b); solid(); } break; }
-catch (e) { if (tries > 4) { console.error(e); break; } await new Promise(r => setTimeout(r, 1500 * 2 ** tries)); }
+try { give(p, await pack(p, build)); break; }
+catch (e) { if (tries > 4) { console.error(e); if (p !== 'ground') given[p](); break; } await new Promise(r => setTimeout(r, 1500 * 2 ** tries)); }
 }
 }
 $('coming').hidden = true;
@@ -127,15 +145,42 @@ setInterval(keep, 2000);
 let sea = afloat;
 document.body.classList.toggle('sea', sea);
 const landed = () => { if (sea) { sea = false; document.body.classList.remove('sea'); hint(); } };
-let going = false;
-const ashore = async () => {
-if (going) return;
-going = true;
-$('ashore').textContent = 'Going ashore…';
-await ground;
-$('veil').classList.add('on');
-setTimeout(() => { game.go(0); landed(); setTimeout(() => $('veil').classList.remove('on'), 120); }, 520);
+const drawn = () => new Promise(done => {
+const since = (a, b) => (a - b + 65536) % 65536, from = game.told()[13];
+let whole = -1;
+const look = () => {
+const t = game.told();
+if (since(t[13], from) < 2 || t[14]) whole = -1;
+else if (whole < 0) whole = t[13];
+else if (since(t[13], whole) >= 2) return done();
+requestAnimationFrame(look);
 };
+look();
+});
+const later = ms => new Promise(r => setTimeout(r, ms));
+let trip = 0;
+const travel = async i => {
+const mine = ++trip, want = needs(spaces[i].id), note = $(sea ? 'ashore' : 'coming'), veil = $('veil').classList;
+const ready = () => want.every(p => !given[p]);
+if (!sea && ready() && !game.told()[14] && !veil.contains('on')) { game.go(i); return; }
+const tell = () => { if (mine === trip) note.textContent = `${sea ? 'Going ashore' : `On the way: ${spaces[i].name}`}… ${Math.floor(share(want) * 100)} %`; };
+if (!ready()) { tell(); listeners.add(tell); }
+await Promise.all(want.map(p => there[p]));
+listeners.delete(tell);
+if (mine !== trip) return;
+if (!sea) note.textContent = 'Rooms are still arriving';
+veil.add('on');
+await later(520);
+if (mine !== trip) return;
+game.hurry(true);
+game.go(i);
+await drawn();
+if (mine !== trip) return;
+game.hurry(false);
+landed();
+veil.remove('on');
+};
+const ashore = () => { if (!trip) travel(0); };
 const canvas = $('lelelilo');
 const hand = { x: 0, y: 0, left: 0, up: 0, lift: 0, fast: false };
 const keys = new Set();
@@ -264,7 +309,7 @@ b.style.top = `${(f.y + f.h - s.y) / f.h * 50}%`;
 const label = document.createElement('span');
 label.textContent = s.name;
 b.append(label);
-b.addEventListener('click', () => { game.go(s.i); show(null); });
+b.addEventListener('click', () => { travel(s.i); show(null); });
 marks.append(b);
 }
 settle(marks);
